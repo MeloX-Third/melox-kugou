@@ -1,9 +1,19 @@
 {
   "id": "org.melox.kugou",
   "name": "酷狗音乐",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "apiVersion": 1,
   "entry": "index.js",
-  "capabilities": ["search", "lyrics"],
-  "networkDomains": ["songsearch.kugou.com", "lyrics.kugou.com"]
+  "capabilities": [
+    "search",
+    "lyrics",
+    "playback"
+  ],
+  "networkDomains": [
+    "songsearch.kugou.com",
+    "lyrics.kugou.com",
+    "trackercdn.kugou.com",
+    "fsandroid.tx.kugou.com",
+    "fsmobile.kugou.com"
+  ]
 }
