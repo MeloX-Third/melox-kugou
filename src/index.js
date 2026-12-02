@@ -40,10 +40,15 @@
     const album = String(row.AlbumName ?? '').trim().slice(0, 1024);
     const albumId = [row.AlbumID, row.album_id, row.albumid, row.album_info?.album_id]
       .map(value => String(value ?? '').trim()).find(value => /^[1-9][0-9]{0,18}$/.test(value));
+    const albumTrackId = [row.album_audio_id, row.MixSongID, row.mixsongid, row.AlbumAudioID,
+      row.Audioid, row.audio_id, row.audio_info?.audio_id]
+      .map(value => typeof value === 'string' || Number.isSafeInteger(value) ? String(value).trim() : '')
+      .find(value => /^[1-9][0-9]{0,18}$/.test(value));
     return {
       id: hash.toUpperCase(), title,
       artists: (artists.length ? artists : ['未知歌手']).map(name => ({ name: name.slice(0, 512) })),
       ...(album ? { album: { name: album, ...(albumId ? { id: albumId } : {}) } } : {}),
+      ...(albumTrackId ? { albumTrackId } : {}),
       ...searchQuality(row),
       ...(durationMs > 0 && durationMs <= 86400000 ? { durationMs } : {}),
     };
