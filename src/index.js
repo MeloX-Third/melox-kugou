@@ -32,11 +32,11 @@
   }
 
   // Kugou's PC LRC endpoint returns base64-encoded UTF-8.
-  function decodeLyric(value) {
-    if (typeof value !== 'string' || !value) return '';
+  function decodeBase64(value) {
+    if (typeof value !== 'string' || !value || value.length > 160000) return [];
     const alphabet = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
     const encoded = value.replace(/\s/g, '').replace(/=+$/, '');
-    if (!/^[A-Za-z0-9+/]*$/.test(encoded) || encoded.length % 4 === 1) return '';
+    if (!/^[A-Za-z0-9+/]*$/.test(encoded) || encoded.length % 4 === 1) return [];
     let pending = 0;
     let bits = 0;
     const bytes = [];
@@ -45,9 +45,64 @@
       bits += 6;
       if (bits < 8) continue;
       bits -= 8;
-      bytes.push('%' + ((pending >>> bits) & 255).toString(16).padStart(2, '0'));
+      bytes.push((pending >>> bits) & 255);
     }
-    try { return decodeURIComponent(bytes.join('')); } catch (_) { return ''; }
+    return bytes;
+  }
+
+  function decodeUtf8(bytes) {
+    try {
+      return decodeURIComponent(Array.from(bytes, byte => '%' + byte.toString(16).padStart(2, '0')).join(''));
+    } catch (_) { return ''; }
+  }
+
+  function parseKrc(value) {
+    const bytes = decodeBase64(value);
+    if (bytes.length < 10 || bytes.slice(0, 4).join(',') !== '107,114,99,49') return [];
+    const key = [64, 71, 97, 119, 94, 50, 116, 71, 81, 54, 49, 45, 206, 210, 110, 105];
+    const compressed = Uint8Array.from(bytes.slice(4), (byte, index) => byte ^ key[index % key.length]);
+    const limit = 128 * 1024;
+    let raw;
+    try {
+      const decoded = globalThis.fflate.unzlibSync(compressed, { out: new Uint8Array(limit) });
+      if (decoded.length >= limit) return [];
+      raw = decodeUtf8(decoded);
+    } catch (_) { return []; }
+
+    const lines = [];
+    let wordCount = 0;
+    for (const row of raw.split(/\r?\n/)) {
+      const line = /^\[(\d+),(\d+)\](.*)$/.exec(row.trim());
+      if (!line) continue;
+      const timeMs = Number(line[1]);
+      let durationMs = Number(line[2]);
+      if (timeMs > 86400000 || durationMs > 86400000 - timeMs) continue;
+      const content = line[3];
+      const markers = [...content.matchAll(/<(\d+),(\d+),\d+>/g)];
+      const syllables = [];
+      let previousStart = timeMs;
+      for (const [index, marker] of markers.entries()) {
+        const text = content.slice(marker.index + marker[0].length, markers[index + 1]?.index);
+        const startTimeMs = timeMs + Number(marker[1]);
+        const endTimeMs = startTimeMs + Math.max(1, Number(marker[2]));
+        if (!text || startTimeMs < previousStart || endTimeMs > 86400000) continue;
+        previousStart = startTimeMs;
+        durationMs = Math.max(durationMs, endTimeMs - timeMs);
+        syllables.push({ text, startTimeMs, endTimeMs });
+      }
+      const text = content.replace(/<\d+,\d+,\d+>/g, '').trim().slice(0, 4096);
+      if (!text) continue;
+      const includeTiming = syllables.length > 0 && syllables.length <= 512 && wordCount + syllables.length <= 8000;
+      if (includeTiming) wordCount += syllables.length;
+      lines.push({ timeMs, durationMs, text, ...(includeTiming ? { syllables } : {}) });
+    }
+    lines.sort((left, right) => left.timeMs - right.timeMs);
+    const result = lines.slice(0, 2000);
+    // Reserve IPC space for UTF-8 and metadata. Keep all lines if timing is too large.
+    if (encodeURIComponent(JSON.stringify(result)).replace(/%[0-9A-F]{2}/g, 'x').length > 120 * 1024) {
+      return result.map(({ syllables, ...line }) => line);
+    }
+    return result;
   }
 
   function parseLrc(raw) {
@@ -156,10 +211,16 @@
       const candidate = rows(found.candidates ?? found.data?.candidates).find(entry =>
         /^\d+$/.test(String(entry?.id)) && typeof entry.accesskey === 'string' && entry.accesskey.length > 0);
       if (!candidate) return { lines: [] };
-      const downloaded = await request(host, 'https://lyrics.kugou.com/download', {
-        ver: 1, client: 'pc', id: candidate.id, accesskey: candidate.accesskey, fmt: 'lrc', charset: 'utf8',
-      });
-      return { lines: parseLrc(decodeLyric(downloaded.content ?? downloaded.data?.content)) };
+      const params = { ver: 1, client: 'pc', id: candidate.id, accesskey: candidate.accesskey, charset: 'utf8' };
+      try {
+        const precise = await request(host, 'https://lyrics.kugou.com/download', { ...params, fmt: 'krc' });
+        const lines = parseKrc(precise.content ?? precise.data?.content);
+        if (lines.length) return { lines };
+      } catch (error) {
+        if (error?.code === 'RATE_LIMITED') throw error;
+      }
+      const downloaded = await request(host, 'https://lyrics.kugou.com/download', { ...params, fmt: 'lrc' });
+      return { lines: parseLrc(decodeUtf8(decodeBase64(downloaded.content ?? downloaded.data?.content))) };
     },
   };
 })();
