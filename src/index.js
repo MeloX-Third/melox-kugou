@@ -220,8 +220,16 @@
       });
       const data = payload.data ?? payload;
       const results = rows(data.lists ?? data.list ?? data.info);
-      const items = [...new Map(results.map(track).filter(Boolean).map(item => [item.id, item])).values()].slice(0, pageSize);
-      const total = Number(data.total);
+      const unique = new Map();
+      for (const row of results) {
+        for (const variant of [row, ...rows(row?.Grp ?? row?.grp)]) {
+          const item = track(variant);
+          if (item && !unique.has(item.id)) unique.set(item.id, item);
+        }
+      }
+      if (unique.size > pageSize) throw { code: 'UNSUPPORTED_OPERATION' };
+      const items = [...unique.values()];
+      const total = Number(data.total ?? data.total_count ?? data.totalnum);
       const known = Number.isSafeInteger(total) && total >= 0;
       return { ...empty, items, ...(known ? { total } : {}),
         hasMore: results.length > 0 && (known ? page * pageSize < total : results.length >= pageSize) };
