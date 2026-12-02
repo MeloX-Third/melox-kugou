@@ -1,0 +1,41 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import test from 'node:test';
+import vm from 'node:vm';
+
+const sandbox = vm.createContext({});
+vm.runInContext(readFileSync(new URL('../src/index.js', import.meta.url), 'utf8'), sandbox);
+const plugin = sandbox.meloxPlugin;
+const hash = 'ac0123456789abcdef0123456789abcd';
+const reply = payload => ({ status: 200, body: JSON.stringify(payload) });
+
+test('search preserves file identity and upstream pagination', async () => {
+  const result = await plugin.search('歌手', 2, 2, { http: { request({ url }) {
+    const parsed = new URL(url);
+    assert.equal(parsed.hostname, 'songsearch.kugou.com');
+    assert.equal(parsed.searchParams.get('page'), '2');
+    assert.equal(parsed.searchParams.get('pagesize'), '2');
+    const track = { FileHash: hash, SongName: '歌曲', SingerName: '歌手', Duration: 198 };
+    return reply({ status: 1, data: { total: 5, lists: [track, track] } });
+  } } });
+  assert.equal(result.items.length, 1);
+  assert.equal(result.items[0].id, hash.toUpperCase());
+  assert.equal(result.items[0].durationMs, 198000);
+  assert.equal(result.hasMore, true);
+});
+
+test('lyrics accepts service status 200 and parses UTF-8 LRC', async () => {
+  const result = await plugin.lyrics({ id: hash }, { http: { request({ url }) {
+    const parsed = new URL(url);
+    if (parsed.pathname === '/search') {
+      assert.equal(parsed.searchParams.get('hash'), hash);
+      return reply({ status: 200, candidates: [{ id: '7', accesskey: 'fixture' }] });
+    }
+    assert.equal(parsed.pathname, '/download');
+    assert.equal(parsed.searchParams.get('fmt'), 'lrc');
+    return reply({ status: 200, content: Buffer.from('[offset:50]\n[00:01.20][00:02.00]中文').toString('base64') });
+  } } });
+  assert.deepEqual(JSON.parse(JSON.stringify(result.lines)), [
+    { timeMs: 1250, text: '中文' }, { timeMs: 2050, text: '中文' },
+  ]);
+});

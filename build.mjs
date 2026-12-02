@@ -1,0 +1,54 @@
+import { createHash } from "node:crypto";
+import { execFileSync } from "node:child_process";
+import {
+  copyFileSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
+import { join } from "node:path";
+
+const root = new URL(".", import.meta.url).pathname;
+const version = readFileSync(join(root, "VERSION"), "utf8").trim();
+if (!/^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/.test(version)) {
+  throw new Error(`VERSION must use x.x.x.x, got ${version}`);
+}
+
+const dist = join(root, "dist");
+const packageDir = join(dist, "package");
+const assetName = `melox-kugou-${version}.melox-plugin`;
+const assetPath = join(dist, assetName);
+
+rmSync(dist, { recursive: true, force: true });
+mkdirSync(packageDir, { recursive: true });
+copyFileSync(join(root, "manifest.json"), join(packageDir, "manifest.json"));
+copyFileSync(join(root, "src/index.js"), join(packageDir, "index.js"));
+
+const hashes = {};
+for (const name of ["manifest.json", "index.js"]) {
+  const bytes = readFileSync(join(packageDir, name));
+  hashes[name] = createHash("sha256").update(bytes).digest("hex");
+}
+writeFileSync(
+  join(packageDir, "integrity.json"),
+  JSON.stringify({ version: 1, files: hashes }, null, 2) + "\n",
+);
+
+execFileSync(
+  "zip",
+  ["-X", "-q", "-r", assetPath, "manifest.json", "index.js", "integrity.json"],
+  { cwd: packageDir },
+);
+
+const scriptBytes = statSync(join(packageDir, "index.js")).size;
+const archiveBytes = statSync(assetPath).size;
+if (scriptBytes > 128 * 1024) throw new Error("entry exceeds 128 KiB");
+if (archiveBytes > 4 * 1024 * 1024) throw new Error("archive exceeds 4 MiB");
+const digest = createHash("sha256").update(readFileSync(assetPath)).digest("hex");
+
+console.log(`Packed ${assetName}`);
+console.log(`  entry: ${scriptBytes} bytes`);
+console.log(`  archive: ${archiveBytes} bytes`);
+console.log(`  sha256: ${digest}`);
