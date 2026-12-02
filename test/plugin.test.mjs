@@ -15,12 +15,16 @@ test('search preserves file identity and upstream pagination', async () => {
     assert.equal(parsed.hostname, 'songsearch.kugou.com');
     assert.equal(parsed.searchParams.get('page'), '2');
     assert.equal(parsed.searchParams.get('pagesize'), '2');
-    const track = { FileHash: hash, SongName: '歌曲', SingerName: '歌手', Duration: 198 };
+    const track = { FileHash: hash, SongName: '歌曲', SingerName: '歌手', Duration: 198,
+      AlbumName: 'Album', AlbumID: '987', HQFileSize: '12', SQFileSize: '22' };
     return reply({ status: 1, data: { total: 5, lists: [track, track] } });
   } } });
   assert.equal(result.items.length, 1);
   assert.equal(result.items[0].id, hash.toUpperCase());
   assert.equal(result.items[0].durationMs, 198000);
+  assert.equal(result.items[0].album.id, '987');
+  assert.equal(result.items[0].bestQuality, 'lossless');
+  assert.equal(result.items[0].bestBitrate, 1000000);
   assert.equal(result.hasMore, true);
 });
 
