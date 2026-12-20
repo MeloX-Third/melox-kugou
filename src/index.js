@@ -321,6 +321,30 @@
       : await catalog(host, '/kmr/v1/audio_group/author', {}, defaults => ({...defaults,author_id:id,pagesize:pageSize,page,sort:1,area_code:'all'}), api, 220);
     return {summary:match, tracks:trackPage(data,page,pageSize)};
   }
+  async function privatePlaylistDetail(id, page, pageSize, host) {
+    if (!host.nativeCatalog?.kugouPlaylist) throw {code:'PERMISSION_DENIED'};
+    const {summary, windows, total} = await host.nativeCatalog.kugouPlaylist();
+    if (summary?.id !== id || !Array.isArray(windows) || !windows.length || windows.length > 3 ||
+        total != null && (!Number.isSafeInteger(total) || total < 0)) throw {code:'CONFLICT'};
+    const start = (page - 1) * pageSize, end = start + pageSize;
+    let expected = start - start % 50;
+    let more = false;
+    const items = [];
+    for (let i = 0; i < windows.length; i++) {
+      const {offset, rows} = windows[i];
+      if (offset !== expected || !Array.isArray(rows) || rows.length > 50 ||
+          i + 1 < windows.length && rows.length !== 50) throw {code:'CONFLICT'};
+      for (let n = Math.max(0, start - offset); n < Math.min(rows.length, end - offset); n++) {
+        const song = track(rows[n]);
+        if (!song) throw {code:'CONFLICT'};
+        items.push({...song, ...(rows[n].artworkUrl ? {artworkUrl:rows[n].artworkUrl} : {})});
+      }
+      more = total != null ? total > end : rows.length === 50 || offset + rows.length > end;
+      expected += 50;
+    }
+    if (more && items.length !== pageSize) throw {code:'CONFLICT'};
+    return {summary, tracks:{items, page, pageSize, ...(total == null ? {} : {total}), hasMore:more}};
+  }
   async function recommended(page, pageSize, host) {
     const pagesize = Math.min(30,pageSize);
     const data = await catalog(host, '/v2/special_recommend', {}, defaults => ({...defaults,platform:'android',userid:0,module_id:1,page,pagesize,
@@ -370,7 +394,16 @@
       const item=summary({...row,specialid:String(list),specialname:row.listname??row.list_name??row.specialname??row.name??row.title},'special',true);
       return item ? {...item,id:String(list),isEditable:true} : null;
     };
-    const items=writable?distinct((rows??[]).map(writer).filter(Boolean)):distinct(rows ? rows.map(r=>r && summary(r,'special',true)).filter(Boolean) : collect(data,r=>summary(r,'special')));
+    const privateRow = row => {
+      if (!row || row.hash || row.FileHash || row.Hash || row.filehash) return null;
+      const item = summary(row, 'special', true);
+      if (!item) return null;
+      const global = [row.global_collection_id, row.global_specialid]
+        .some(id => (typeof id === 'string' || Number.isSafeInteger(id)) && String(id) === item.id);
+      return global ? {...item,privateCollectionId:item.id} : item;
+    };
+    const items = writable ? distinct((rows ?? []).map(writer).filter(Boolean))
+      : distinct(rows ? rows.map(privateRow).filter(Boolean) : collect(data, privateRow));
     const result=catalogPage(data,items,page,pagesize,pagesize,rows?.length??items.length);
     const userId=String(data.userid??root.userid??host.account.accountId??'');
     if (host.account.accountId && userId!==host.account.accountId) throw {code:'LOGIN_REQUIRED'};
@@ -440,7 +473,8 @@
     searchPlaylists: (...args) => findCatalog('special', ...args),
     searchAlbums: (...args) => findCatalog('album', ...args),
     searchArtists: (...args) => findCatalog('author', ...args),
-    playlistDetail: (...args) => details('special', ...args),
+    playlistDetail: (id,page,pageSize,host) => host.nativeCatalog?.kugouPlaylist
+      ? privatePlaylistDetail(id,page,pageSize,host) : details('special',id,page,pageSize,host),
     albumDetail: (...args) => details('album', ...args),
     artistDetail: (...args) => details('author', ...args),
     rankings: ranks,
