@@ -1,19 +1,55 @@
 {
   "id": "org.melox.kugou",
   "name": "酷狗音乐",
-  "version": "0.1.5",
+  "version": "0.2.0",
   "apiVersion": 1,
   "entry": "index.js",
   "capabilities": [
     "search",
+    "mediaSelection",
     "lyrics",
-    "playback"
+    "playback",
+    "download",
+    "playlists",
+    "playlistWrite",
+    "albums",
+    "artists",
+    "rankings",
+    "homeFeed",
+    "authentication",
+    "userLibrary",
+    "ui"
   ],
   "networkDomains": [
     "songsearch.kugou.com",
     "lyrics.kugou.com",
     "trackercdn.kugou.com",
     "fsandroid.tx.kugou.com",
-    "fsmobile.kugou.com"
+    "fsmobile.kugou.com",
+    "gateway.kugou.com",
+    "openapi.kugou.com",
+    "img.kugou.com",
+    "imge.kugou.com",
+    "imgess.kugou.com"
+  ],
+  "authentication": {
+    "type": "session",
+    "domains": [
+      "gateway.kugou.com"
+    ],
+    "fields": [
+      "userid",
+      "token",
+      "mid",
+      "dfid"
+    ],
+    "cookieHeader": "userid={{userid}}; token={{token}}; mid={{mid}}; dfid={{dfid}}"
+  },
+  "contributions": [
+    {
+      "id": "login",
+      "title": "登录插件账号",
+      "slot": "pluginDetails"
+    }
   ]
 }

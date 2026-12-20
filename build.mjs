@@ -1,3 +1,4 @@
+import { chmodSync, utimesSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import {
@@ -39,10 +40,16 @@ writeFileSync(
   JSON.stringify({ version: 1, files: hashes }, null, 2) + "\n",
 );
 
+// ZIP timestamps, permissions and timezone must not change an approved digest.
+for (const entry of ["manifest.json", "index.js", "integrity.json"]) {
+  const path = join(packageDir, entry);
+  chmodSync(path, 0o644);
+  utimesSync(path, 946684800, 946684800);
+}
 execFileSync(
   "zip",
-  ["-X", "-q", "-r", assetPath, "manifest.json", "index.js", "integrity.json"],
-  { cwd: packageDir },
+  ["-X", "-q", "-9", assetPath, "manifest.json", "index.js", "integrity.json"],
+  { cwd: packageDir, env: { ...process.env, TZ: "UTC", ZIPOPT: "" } },
 );
 
 const scriptBytes = statSync(join(packageDir, "index.js")).size;

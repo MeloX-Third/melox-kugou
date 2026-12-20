@@ -36,7 +36,7 @@
     const title = String(row.SongName ?? row.FileName ?? '').trim().slice(0, 1024);
     if (!title) return null;
     const artists = String(row.SingerName ?? '').split(/\s*[、/&,;；]\s*/).filter(Boolean).slice(0, 32);
-    const durationMs = Math.round(Number(row.Duration) * 1000);
+    const durationMs = Math.round(Number(row.Duration) * (Number(row.Duration) > 10000 ? 1 : 1000));
     const album = String(row.AlbumName ?? '').trim().slice(0, 1024);
     const albumId = [row.AlbumID, row.album_id, row.albumid, row.album_info?.album_id]
       .map(value => String(value ?? '').trim()).find(value => /^[1-9][0-9]{0,18}$/.test(value));
@@ -177,6 +177,8 @@
   async function guestPlayback(item, quality, host) {
     const hash = typeof item.id === 'string' ? item.id.toLowerCase() : '';
     if (!/^[0-9a-f]{32}$/.test(hash)) return { type: 'unavailable' };
+    if (item.availability === 'unavailable' || item.availability === 'previewOnly') return {type:'unavailable'};
+    if (host.account) return {type:'nativeAccountMedia',id:item.id};
     const tiers = quality === 'standard' ? ['128'] : quality === 'high' ? ['hq', '128'] : ['sq', 'hq', '128'];
     const key = md5Ascii(hash + 'kgcloudv2');
     for (const br of tiers) {
@@ -187,8 +189,10 @@
       if (response.status === 429) throw { code: 'RATE_LIMITED' };
       if (response.status !== 200) throw { code: 'NETWORK_REQUEST_FAILED' };
       const result = JSON.parse(response.body);
-      if (Number(result.status) !== 1) continue;
-      const bitrate = Number(result.bitRate);
+      if (Number(result.status) !== 1 || Number(result.is_trial) === 1 || Number(result.is_preview) === 1) continue;
+      if (typeof result.hash === 'string' && result.hash.toLowerCase() !== hash) continue;
+      const rawBitrate = Number(result.bitRate);
+      const bitrate = rawBitrate > 0 && rawBitrate < 10000 ? rawBitrate * 1000 : rawBitrate;
       const size = Number(result.fileSize);
       const reportedDuration = Number(result.timeLength) * 1000;
       if (item.durationMs > 0 && (
@@ -202,12 +206,262 @@
       if (!['mp3', 'flac', 'm4a', 'aac', 'ogg', 'wav'].includes(format)) continue;
       return { type: 'playable', url: `https://${destination[1].toLowerCase()}${destination[2]}`, format,
         actualQuality: format === 'flac' ? 'lossless' : bitrate >= 256000 ? 'high' : 'standard',
-        ...(Number.isSafeInteger(bitrate) && bitrate > 0 ? { bitrate } : {}) };
+        ...(Number.isSafeInteger(bitrate) && bitrate > 0 && bitrate <= 2147483647 ? { bitrate } : {}) };
     }
     return { type: 'unavailable' };
   }
 
+  const client = {"appid": 1005, "clientver": 20489, "salt": "OIlwieks28dk2k092lksi2UIkp", "agent": "Android15-1070-11083-46-0-DiscoveryDRADProtocol-wifi"};
+  async function catalog(host, path, query = {}, payload, router, tid) {
+    let mid = await host.storage.get('device-mid');
+    if (!/^[a-f0-9]{32}$/.test(mid ?? '')) {
+      mid = Array.from({length: 32}, () => Math.floor(Math.random() * 16).toString(16)).join('');
+      await host.storage.set('device-mid', mid);
+    }
+    const {appid, clientver, salt, agent} = client;
+    const clienttime = String(Math.floor(Date.now() / 1000));
+    const params = {dfid: '-', mid, uuid: '-', appid, clientver, clienttime, ...query};
+    const body = typeof payload === 'function' ? JSON.stringify(payload({appid, clientver, mid, clienttime,
+      key: md5Ascii(appid + salt + clientver + clienttime)})) : JSON.stringify(payload);
+    const raw = salt + Object.keys(params).sort().map(k => `${k}=${params[k]}`).join('') + (body ?? '') + salt;
+    params.signature = md5Ascii(encodeURIComponent(raw).replace(/%([0-9A-F]{2})/g, (_, b) => String.fromCharCode(parseInt(b, 16))));
+    const qs = Object.entries(params).map(([k,v]) => `${k}=${encodeURIComponent(v)}`).join('&');
+    const domain = router === 'openapi.kugou.com' ? router : 'gateway.kugou.com';
+    const res = await host.http.request({url: `https://${domain}${path}?${qs}`, ...(body ? {method: 'POST', body} : {}),
+      headers: {'User-Agent': agent, Accept: 'application/json', mid, dfid: '-', clienttime,
+        ...(router ? {'x-router': router} : {}), ...(tid ? {'kg-tid': String(tid)} : {})}});
+    if (res.status === 429) throw {code: 'RATE_LIMITED'};
+    if ([401,403].includes(res.status)) throw {code: 'LOGIN_REQUIRED'};
+    if (res.status !== 200) throw {code: 'NETWORK_REQUEST_FAILED'};
+    const root = JSON.parse(res.body);
+    if (Number(root.status ?? 1) === 0 || Number(root.error_code ?? 0)) throw {code: 'PLUGIN_ERROR'};
+    return root.data ?? root;
+  }
+  function collect(root, decode, depth = 0) {
+    if (!root || typeof root !== 'object' || depth > 9) return [];
+    const item = !Array.isArray(root) && decode(root);
+    if (item) return [item];
+    return Object.values(root).flatMap(v => collect(v, decode, depth + 1));
+  }
+  const distinct = items => [...new Map(items.map(it => [it.id, it])).values()];
+  function summary(row, kind, generic = false) {
+    const fields = {
+      special: ['global_collection_id global_specialid specialid special_id specialId playlist_id listid list_id', 'specialname special_name listname list_name playlist_name'],
+      author: ['author_id authorid singer_id singerid', 'author_name singername singer_name'],
+      album: ['album_id albumid albumId', 'album_name albumname'],
+      rank: ['rankid rank_id', 'rankname rank_name'],
+    }[kind];
+    const get = keys => keys.split(' ').map(k => row[k]).find(v => (typeof v === 'string' && v.trim()) || Number.isSafeInteger(v));
+    const id = String(get(fields[0] + (generic ? ' id' : '')) ?? '').trim();
+    const title = String(get(fields[1] + ' title name') ?? '').trim().slice(0, 512);
+    if (!/^[\w-]{1,128}$/.test(id) || !title || id === '0') return null;
+    const image = String(get('sizable_cover imgurl img_url cover cover_url image') ?? '').replace('{size}', '400').replace(/^http:/, 'https:');
+    const art = /^https:\/\/(?:imge|imgess|img)\.kugou\.com\/[^\s#\\]{1,2000}$/.test(image) ? {artworkUrl: image} : {};
+    const count = Number(get('songcount song_count audio_count music_count'));
+    const known = Number.isInteger(count) && count >= 0 && count <= 2147483647;
+    if (kind === 'author') return {id, name: title, ...art, ...(known ? {songCount: count} : {})};
+    const artist = get('author_name singername singer_name artist_name');
+    return {id, title, ...art, ...(known ? {trackCount: count} : {}),
+      ...(kind === 'album' ? {artists: artist ? [{name: String(artist).slice(0,512)}] : []} : {})};
+  }
+  function catalogPage(data, items, page, pageSize, wireSize = pageSize, raw = items.length) {
+    const total = Number(data.total ?? data.total_count ?? data.totalnum ?? data.total_num ?? data.count);
+    const known = Number.isSafeInteger(total) && total >= 0;
+    return {items: items.slice(0,pageSize), page, pageSize, ...(known ? {total} : {}),
+      hasMore: raw > 0 && (known ? page * wireSize < total : raw >= wireSize)};
+  }
+  function trackPage(data,page,size) {
+    const rows=[data.info,data.list,data.items,data.songs,data.audio_list,data].find(Array.isArray);
+    const items=collect(data,catalogTrack);
+    return catalogPage(data,items,page,size,size,rows?.length??items.length);
+  }
+  function catalogTrack(row) {
+    return track({...row, FileHash: row.FileHash || row.Hash || row.hash || row.filehash || row.audio_hash || row.audio_info?.hash,
+      SongName: row.SongName || row.audio_name || row.AudioName || row.songname || row.name || row.FileName || row.filename || row.audio_info?.name,
+      SingerName: row.SingerName || row.author_name || row.singername || row.singer_name || row.AuthorName,
+      AlbumName: row.AlbumName || row.album_name || row.albumname || row.album_info?.album_name,
+      Duration: row.Duration ?? row.duration ?? row.time_length ?? row.timelen ?? row.audio_info?.timelength,
+      audio_id: row.audio_id ?? row.audioid});
+  }
+  async function findCatalog(kind, query, page, pageSize, host) {
+    if (!query.trim()) return catalogPage({}, [], page, pageSize);
+    const pagesize = Math.min(50, pageSize);
+    const data = await catalog(host, '/v1/search/' + kind, {albumhide: 0, iscorrection: 1, keyword: query.trim(),
+      nocollect: 0, page, pagesize, platform: 'AndroidFilter'}, undefined, 'complexsearch.kugou.com');
+    const rows = [data.lists,data.list,data.info,data.items,data.data,data].find(Array.isArray);
+    const hits = rows ? rows.map(r => r && summary(r, kind, true)).filter(Boolean) : collect(data, r => summary(r, kind));
+    return catalogPage(data, distinct(hits), page, pageSize, pagesize, rows?.length ?? hits.length);
+  }
+  async function details(kind, id, page, pageSize, host) {
+    if (!/^[\w-]{1,128}$/.test(id)) throw {code: 'NOT_FOUND'};
+    const api = 'openapi.kugou.com';
+    const info = kind === 'album' ? await catalog(host, '/kmr/v2/albums', {}, {data: [{album_id:id}], is_buy:0,
+      fields:'album_id,album_name,publish_date,sizable_cover,intro,language,is_publish,heat,type,quality,authors,exclusive,author_name,trans_param'}, api, 255)
+      : kind === 'author' ? await catalog(host, '/kmr/v3/author', {}, {author_id:id}, api, 36)
+      : await catalog(host, '/v3/get_list_info', {}, {data:[{global_collection_id:id}], userid:0, token:''}, 'pubsongs.kugou.com');
+    const match = collect(info, r => summary(r, kind, true)).find(it => it.id === id);
+    if (!match) throw {code: 'NOT_FOUND'};
+    if (kind === 'special') {
+      const start = (page - 1) * pageSize, end = start + pageSize;
+      const items = [];
+      let total, more = false;
+      for (let i = start - start % 50; i < end; i += 50) {
+        const data = await catalog(host, '/pubsongs/v2/get_other_list_file_nofilt', {area_code:1, begin_idx:i, plat:1, type:1,
+          mode:1, personal_switch:1, extend_fields:'abtags,hot_cmt,popularization', pagesize:50, global_collection_id:id});
+        const rows = [data.info,data.list,data.files,data.items,data.data,data].find(Array.isArray) ?? collect(data, catalogTrack);
+        const n = Number(data.total ?? data.total_count ?? data.count);
+        if (Number.isSafeInteger(n) && n >= 0) total = n;
+        items.push(...rows.slice(Math.max(0,start-i), end-i).map(r => r && (r.artists && r.id ? r : catalogTrack(r))).filter(Boolean));
+        more = total != null ? total > end : rows.length === 50 || i + rows.length > end;
+        if (rows.length < 50 || i+50 >= total) break;
+      }
+      return {summary:match, tracks:{items,page,pageSize,...(total == null ? {} : {total}),hasMore:more}};
+    }
+    const data = kind === 'album' ? await catalog(host, '/v1/album_audio/lite', {}, {album_id:id,is_buy:'',page,pagesize:pageSize}, api, 255)
+      : await catalog(host, '/kmr/v1/audio_group/author', {}, defaults => ({...defaults,author_id:id,pagesize:pageSize,page,sort:1,area_code:'all'}), api, 220);
+    return {summary:match, tracks:trackPage(data,page,pageSize)};
+  }
+  async function recommended(page, pageSize, host) {
+    const pagesize = Math.min(30,pageSize);
+    const data = await catalog(host, '/v2/special_recommend', {}, defaults => ({...defaults,platform:'android',userid:0,module_id:1,page,pagesize,
+      special_recommend:{withtag:1,withsong:1,sort:1,ugc:1,is_selected:0,withrecommend:1,area_code:1,categoryid:0},
+      req_multi:1,retrun_min:5,return_special_falg:1}), 'specialrec.service.kugou.com');
+    return catalogPage(data,distinct(collect(data,r => summary(r,'special'))).slice(0,pagesize),page,pageSize,pagesize);
+  }
+  async function ranks(page,pageSize,host) {
+    const data = await catalog(host,'/mobileservice/api/v5/rank/rec_rank_list');
+    const all = distinct(collect(data,r => summary(r,'rank')));
+    return {page,pageSize,items:all.slice((page-1)*pageSize,page*pageSize),total:all.length,hasMore:page*pageSize<all.length};
+  }
+
+  async function privateGateway(host, path, options, body) {
+    if (!host.account) throw {code:'LOGIN_REQUIRED'};
+    const {appid,clientver,salt,agent} = client;
+    const clienttime=String(Math.floor(Date.now()/1000));
+    const params={dfid:'{{auth.dfid}}',mid:'{{auth.mid}}',uuid:'-',appid,clientver,clienttime,
+      token:'{{auth.token}}',userid:'{{auth.userid}}',...options};
+    const raw=salt+Object.keys(params).sort().map(k=>`${k}=${params[k]}`).join('')+body+salt;
+    const bindings=[{op:'json_escape',name:'tokenJson',input:'{{auth.token}}'},
+      {op:'md5_hex',name:'sig',input:raw}, {op:'url_encode',name:'tokenUrl',input:'{{auth.token}}'},
+      {op:'url_encode',name:'dfidUrl',input:'{{auth.dfid}}'},{op:'url_encode',name:'midUrl',input:'{{auth.mid}}'}];
+    const query=Object.entries({...params,token:'{{var.tokenUrl}}',dfid:'{{var.dfidUrl}}',mid:'{{var.midUrl}}',signature:'{{var.sig}}'})
+      .map(([k,v])=>`${k}=${v}`).join('&');
+    const response=await host.http.request({url:'https://gateway.kugou.com'+path+'?'+query,method:'POST',body,
+      credential:'active',bindings,headers:{'User-Agent':agent,...(path==='/v7/get_all_list'?{'x-router':'cloudlist.service.kugou.com'}:{}),Accept:'application/json',
+      mid:params.mid,dfid:params.dfid,clienttime}});
+    if ([401,403].includes(response.status)) throw {code:'LOGIN_REQUIRED'};
+    if (response.status===429) throw {code:'RATE_LIMITED'};
+    if (response.status!==200) throw {code:'NETWORK_REQUEST_FAILED'};
+    const root=JSON.parse(response.body);
+    if (Number(root.status)!==1 || Number(root.error_code??0)!==0) throw {code:'LOGIN_REQUIRED'};
+    return root;
+  }
+  async function privateCatalog(host, page, pagesize, writable=false) {
+    const body=`{"userid":{{auth.userid}},"token":"{{var.tokenJson}}","total_ver":979,"type":2,"page":${page},"pagesize":${pagesize}}`;
+    const root=await privateGateway(host,'/v7/get_all_list',{plat:1},body);
+    const data=root.data??root;
+    const rows=[data.list,data.info,data.items,data].find(Array.isArray);
+    const writer=row=>{
+      if (!row || row.hash || row.FileHash || row.filehash || row.Hash || row.is_editable===false || Number(row.is_collect)===1) return null;
+      const list=row.listid??row.list_id;
+      if (!['string','number'].includes(typeof list) || (typeof list==='number'&&!Number.isSafeInteger(list)) || !/^[1-9]\d{0,18}$/.test(String(list))) return null;
+      const owner=row.create_userid??row.owner_id??row.creator_id;
+      if (owner!=null && String(owner)!==String(host.account.accountId??data.userid??root.userid)) return null;
+      const item=summary({...row,specialid:String(list),specialname:row.listname??row.list_name??row.specialname??row.name??row.title},'special',true);
+      return item ? {...item,id:String(list),isEditable:true} : null;
+    };
+    const items=writable?distinct((rows??[]).map(writer).filter(Boolean)):distinct(rows ? rows.map(r=>r && summary(r,'special',true)).filter(Boolean) : collect(data,r=>summary(r,'special')));
+    const result=catalogPage(data,items,page,pagesize,pagesize,rows?.length??items.length);
+    const userId=String(data.userid??root.userid??host.account.accountId??'');
+    if (host.account.accountId && userId!==host.account.accountId) throw {code:'LOGIN_REQUIRED'};
+    return {result,userId};
+  }
+  async function profile(host) {
+    if (!host.account) return null;
+    const {userId}=await privateCatalog(host,1,1);
+    if (!/^[1-9]\d{0,18}$/.test(userId)) throw {code:'LOGIN_REQUIRED'};
+    return {id:userId,displayName:(client.appid===3116?'酷狗概念版用户 ':'酷狗用户 ')+userId};
+  }
   globalThis.meloxPlugin = {
+    async uiPage(req) { if(req.entry!=='login') throw {code:'INVALID_ARGUMENT'}; return {title:'酷狗音乐登录',template:'connection',controls:[{"id":"kugouQr","type":"nativeSignIn","label":"用酷狗扫码","value":"kugouQr"}]}; },
+    async uiAction() { throw {code:'UNSUPPORTED_OPERATION'}; },
+    async mediaOrder(requested,options) {
+      if(!Array.isArray(options)||!options.length||options.length>128) throw {code:'INVALID_ARGUMENT'};
+      const rank = t => ['standard','high','lossless','hiResolution','immersive','master'].indexOf(t);
+      const preference = row => rank(row.tier)<=rank(requested)?rank(row.tier):-rank(row.tier)-1;
+      const compare = (a,b) => a.priority-b.priority || preference(b)-preference(a) || b.bitrate-a.bitrate;
+      return {keys:options.slice().sort(compare).map(o=>o.key)};
+    },
+    accountSummary:profile,
+    async authenticationStatus(host) {
+      if (!host.account) return {type:'signedOut'};
+      try { return {type:'signedIn',account:await profile(host)}; }
+      catch (error) {
+        if (error?.code==='LOGIN_REQUIRED') return {type:'expired',accountId:host.account.id};
+        throw error;
+      }
+    },
+    async writablePlaylists(page,pageSize,host) {
+      if (!Number.isInteger(page)||page<1||!Number.isInteger(pageSize)||pageSize<1||pageSize>100) throw {code:'INVALID_ARGUMENT'};
+      const start=(page-1)*pageSize, end=start+pageSize, all=new Map();
+      for(let i=1;i<=15;i++) {
+        const {result}=await privateCatalog(host,i,50,true);
+        for(const item of result.items) all.set(item.id,item);
+        if(!result.hasMore || all.size>end) return {items:[...all.values()].slice(start,end),page,pageSize,
+          hasMore:all.size>end,...(!result.hasMore?{total:all.size}:{})};
+      }
+      throw {code:'PLUGIN_ERROR'};
+    },
+    async addTrackToPlaylist(track,listId,host) {
+      if (!/^[a-f0-9]{32}$/i.test(track.id) || typeof listId!=='string' || !/^[1-9]\d{0,18}$/.test(listId)) throw {code:'INVALID_ARGUMENT'};
+      let allowed=false;
+      for(let i=1;i<=15;i++) {
+        const {result}=await privateCatalog(host,i,50,true);
+        if(result.items.some(p=>p.id===listId)) {allowed=true;break;}
+        if(!result.hasMore) break;
+      }
+      if(!allowed) throw {code:'PERMISSION_DENIED'};
+      const numeric=v=>typeof v==='string'&&/^[1-9]\d{0,18}$/.test(v)?v:'0';
+      const label=(track.artists??[]).map(a=>a.name).join(' / ')+' - '+track.title;
+      if(label.includes('{{')||label.includes('}}')||label.length>2048) throw {code:'INVALID_ARGUMENT'};
+      const duration=Number.isSafeInteger(track.durationMs)&&track.durationMs>0?track.durationMs:0;
+      const resource=`{"number":1,"name":${JSON.stringify(label)},"hash":"${track.id.toUpperCase()}","size":0,"sort":0,"timelen":${duration},"bitrate":0,"album_id":${numeric(track.album?.id)},"mixsongid":${numeric(track.albumTrackId)}}`;
+      const body=`{"userid":{{auth.userid}},"token":"{{var.tokenJson}}","listid":${listId},"list_ver":0,"type":0,"slow_upload":1,"scene":"false;null","data":[${resource}]}`;
+      await privateGateway(host,'/cloudlist.service/v6/add_song',{last_time:String(Math.floor(Date.now()/1000)),last_area:'gztx'},body);
+      return null;
+    },
+    async userPlaylists(page,pageSize,host) {
+      const {result}=await privateCatalog(host,page,Math.min(pageSize,50));
+      return {...result,pageSize};
+    },
+    async savedAlbums() { throw {code:'UNSUPPORTED_OPERATION'}; },
+    async followedArtists() { throw {code:'UNSUPPORTED_OPERATION'}; },
+    playlists: recommended,
+    searchPlaylists: (...args) => findCatalog('special', ...args),
+    searchAlbums: (...args) => findCatalog('album', ...args),
+    searchArtists: (...args) => findCatalog('author', ...args),
+    playlistDetail: (...args) => details('special', ...args),
+    albumDetail: (...args) => details('album', ...args),
+    artistDetail: (...args) => details('author', ...args),
+    rankings: ranks,
+    async rankingTracks(id,page,pageSize,host) {
+      if (!/^[1-9]\d*$/.test(id) || !Number.isSafeInteger(Number(id))) throw {code:'NOT_FOUND'};
+      const data = await catalog(host,'/openapi/kmr/v2/rank/audio',{}, {show_portrait_mv:1,show_type_total:1,filter_original_remarks:1,
+        area_code:1,pagesize:pageSize,rank_cid:0,type:1,page,rank_id:Number(id)},undefined,369);
+      return trackPage(data,page,pageSize);
+    },
+    async homeFeed(p,n,r,host) {
+      const recommendedPlaylists = p ? (await recommended(1,p,host)).items : [];
+      const data = n ? await catalog(host,'/musicadservice/container/v1/newsong_publish',{},
+        {rank_id:21608,userid:0,page:1,pagesize:Math.min(n,30),tags:[]}) : [];
+      return {recommendedPlaylists,newSongs:distinct(collect(data,catalogTrack)).slice(0,n),rankings:r ? (await ranks(1,r,host)).items : []};
+    },
+    async resolveDownload(item, quality, host) {
+      if (item?.availability === 'previewOnly' || item?.availability === 'unavailable') return { type: 'unavailable' };
+      const result = await globalThis.meloxPlugin.resolvePlayback(item, quality, host);
+      if (result.type === 'preview') return { type: 'unavailable', reason: '试听片段不能作为完整曲目保存' };
+      return result;
+    },
     resolvePlayback: guestPlayback,
     async search(query, page, pageSize, host) {
       const empty = { items: [], page, pageSize, hasMore: false };
