@@ -365,6 +365,57 @@
     const data = await catalog(host, '/kmr/v1/audio_group/author', {}, defaults => ({...defaults,author_id:id,pagesize:pageSize,page,sort:1,area_code:'all'}), api, 220);
     return {summary:match, tracks:trackPage(data,page,pageSize)};
   }
+  async function scopedPrivateDetail(id,page,pageSize,host) {
+    const bad=()=>{throw {code:'CONFLICT'};};
+    if (typeof id!=='string' || !/^[A-Za-z0-9_-]{1,128}$/.test(id) || !Number.isInteger(page) ||
+        page<1 || !Number.isInteger(pageSize) || pageSize<1 || pageSize>100 || page*pageSize>2147483647)
+      throw {code:'INVALID_ARGUMENT'};
+    if(typeof host.catalogRead!=='function') throw {code:'PERMISSION_DENIED'};
+    const reply=await host.catalogRead('playlist.private.detail.v1',{});
+    if(reply?.status===401||reply?.status===403) throw {code:'LOGIN_REQUIRED'};
+    if(reply?.status===429) throw {code:'RATE_LIMITED'};
+    if(reply?.status!==200) throw {code:'NETWORK_REQUEST_FAILED'};
+    const data=reply.data, s=data?.summary;
+    if(!s || s.global_collection_id!==id || typeof s.listname!=='string' || !s.listname.trim() ||
+        s.listname.length>1024 || !Array.isArray(data.windows) || !data.windows.length || data.windows.length>3) bad();
+    const cover=v=>typeof v==='string' && v.length<=2048 && /^https:\/\/(?:img|imge|imgess)\.kugou\.com\/[A-Za-z0-9_./%-]+$/.test(v) &&
+      !/(?:^|\/)\.{1,2}(?:\/|$)|%(?:2e|2f|5c)/i.test(v) ? v : undefined;
+    const art=cover(s.artworkUrl);
+    const summary={id,title:s.listname.trim(),...(art?{artworkUrl:art}:{})};
+    const {total}=data;
+    if(total!==undefined && (!Number.isSafeInteger(total)||total<0)) bad();
+    const start=(page-1)*pageSize,end=start+pageSize;
+    const items=[];let cursor=start-start%50, hasMore=false;
+    for(let i=0;i<data.windows.length;i++,cursor+=50) {
+      const w=data.windows[i];
+      if(!w || w.offset!==cursor || !Array.isArray(w.rows) || w.rows.length>50 || cursor>=end ||
+          (total!==undefined && w.rows.length!==Math.max(0,Math.min(50,total-cursor)))) bad();
+      if(w.global_collection_id!==undefined && w.global_collection_id!==id) bad();
+      for(let z=0;z<w.rows.length;z++) {
+        const r=w.rows[z];
+        if(!r || typeof r.FileHash!=='string' || typeof r.SongName!=='string' || !r.SongName.trim() ||
+          r.SongName.length>1024 || (r.SingerName!==undefined && typeof r.SingerName!=='string') ||
+          (r.AlbumName!==undefined && typeof r.AlbumName!=='string')) bad();
+        for(const k of ['AlbumID','album_audio_id']) if(r[k]!==undefined && (typeof r[k]!=='string'||!/^[1-9][0-9]{0,18}$/.test(r[k]))) bad();
+        if(r.durationMs!==undefined && (!Number.isInteger(r.durationMs)||r.durationMs<=0||r.durationMs>86400000)) bad();
+        const song=track({FileHash:r.FileHash,SongName:r.SongName,SingerName:r.SingerName,AlbumName:r.AlbumName,AlbumID:r.AlbumID,album_audio_id:r.album_audio_id});
+        if(!song) bad();
+        if(cursor+z<start || cursor+z>=end) continue;
+        const quality={};
+        for(const k of ['ResFileSize','SQFileSize','HQFileSize','FileSize']) {
+          if(r[k]!==undefined) {if(!Number.isSafeInteger(r[k])||r[k]<0) bad(); quality[k]=r[k];}
+        }
+        const artwork=cover(r.artworkUrl);
+        items.push({...song,...searchQuality(quality),...(r.durationMs?{durationMs:r.durationMs}:{}),...(artwork?{artworkUrl:artwork}:{})});
+      }
+      const nextWindow=cursor+50<end && w.rows.length===50 && (total===undefined || cursor+50<total);
+      if(nextWindow !== (i+1<data.windows.length)) bad();
+      hasMore=total!==undefined ? end<total : cursor+w.rows.length>end || w.rows.length===50;
+    }
+    // No evidence of an immutable editable membership ID in the native projection.
+    // A file hash or album_audio_id is track identity; never invent a memberIds array.
+    return {summary,tracks:{items,page,pageSize,...(total!==undefined?{total}:{}),hasMore}};
+  }
   async function privatePlaylistDetail(id, page, pageSize, host) {
     if (!host.nativeCatalog?.kugouPlaylist) throw {code:'PERMISSION_DENIED'};
     const {summary, windows, total} = await host.nativeCatalog.kugouPlaylist();
@@ -517,7 +568,7 @@
     searchPlaylists: (...args) => findCatalog('special', ...args),
     searchAlbums: (...args) => findCatalog('album', ...args),
     searchArtists: (...args) => findCatalog('author', ...args),
-    playlistDetail: (id,page,pageSize,host) => host.nativeCatalog?.kugouPlaylist
+    playlistDetail: (id,page,pageSize,host) => host.catalogRead !== undefined ? scopedPrivateDetail(id,page,pageSize,host) : host.nativeCatalog?.kugouPlaylist
       ? privatePlaylistDetail(id,page,pageSize,host) : details('special',id,page,pageSize,host),
     albumDetail: (...args) => details('album', ...args),
     artistDetail: (...args) => details('author', ...args),

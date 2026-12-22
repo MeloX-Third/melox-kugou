@@ -1,0 +1,30 @@
+{
+  "status": "DRAFT_NOT_A_RUNTIME_MANIFEST",
+  "package": "org.melox.kugou",
+  "entry": "playlistDetail",
+  "operationId": "playlist.private.detail.v1",
+  "args": {},
+  "classification": "only explicitly private collection with matched linked owner and same variant; never authorize from public ID alone",
+  "transport": [
+    "host-bound POST /v3/get_list_info on gateway.kugou.com (existing fixed pubsongs.kugou.com route)",
+    "host-bound GET /pubsongs/v2/get_other_list_file_nofilt (50-row windows); no independent credentials, URL, headers, offsets or redirect controls from JS"
+  ],
+  "scope": "original id,page,pageSize; unchanged pinned native+vault session, grants, archive and source across summary and windows; sibling variant and stale generations rejected",
+  "reply": {
+    "status": 200,
+    "data": {
+      "summary": [
+        "global_collection_id:string",
+        "listname:string",
+        "artworkUrl?:approved image URL without query/fragment"
+      ],
+      "windows": [
+        "offset:int",
+        "global_collection_id?:string",
+        "rows[] projection: FileHash,SongName,SingerName?,AlbumName?,AlbumID?:string,album_audio_id?:string,durationMs?:int,artworkUrl?,ResFileSize?,SQFileSize?,HQFileSize?,FileSize?"
+      ],
+      "total": "optional safe integer; no claimed owner, cookies, upstream headers or plaintext reply"
+    }
+  },
+  "writePermissions": "none. No editable member ID proven: return no memberIds, preserve repeats. No legacy fallback after V2 selected. If scope lost before offering helper, host rejects invocation rather than downgrading."
+}

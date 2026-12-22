@@ -38,3 +38,28 @@ test('private library does not advertise a local list ID as a global reference',
   assert.equal(result.items[1].id, '3');
   assert.equal(result.items[1].privateCollectionId, undefined);
 });
+test('private V2 keeps duplicate positions and string identities, but does not invent editable member IDs',async()=>{
+ const exact={...row,AlbumName:'专辑',durationMs:500,FileSize:100,HQFileSize:70,artworkUrl:'https://img.kugou.com/a.jpg',memberId:'untrusted',token:'never-export'};
+ const batch={summary:{global_collection_id:id,listname:' 私库 ',artworkUrl:'https://img.kugou.com/a.jpg?q=secret'},
+   total:120,windows:[{offset:50,rows:Array(50).fill(exact)},{offset:100,rows:Array(20).fill(exact)}]};
+ let calls=0;
+ const h={catalogRead:async(op,args)=>{assert.equal(op,'playlist.private.detail.v1');assert.deepEqual(Object.keys(args),[]);calls++;return {status:200,data:batch};},
+   nativeCatalog:{kugouPlaylist:()=>assert.fail('unexpected V1')},http:{request:()=>assert.fail('unexpected HTTP')}};
+ const out=await plugin.playlistDetail(id,2,61,h);assert.equal(calls,1);
+ assert.equal(out.tracks.items.length,59);assert.equal(out.tracks.items[0].id,out.tracks.items.at(-1).id);assert.equal(out.tracks.hasMore,false);
+ assert.equal(out.tracks.items[0].bestQuality,'high');assert.equal(out.tracks.items[0].durationMs,500);
+ assert.equal(out.tracks.items[0].albumTrackId,row.album_audio_id);assert.equal(out.tracks.items[0].album.id,row.AlbumID);
+ assert.equal(out.summary.artworkUrl,undefined);assert.equal(out.memberIds,undefined);assert.doesNotMatch(JSON.stringify(out),/untrusted|never-export/);
+});
+test('private V2 rejects partial windows, unsigned local list IDs, wrong identity and trailing pages',async()=>{
+ const fresh=()=>({summary:{global_collection_id:id,listname:'Set'},total:80,windows:[{offset:0,rows:Array(50).fill(row)},{offset:50,rows:Array(30).fill(row)}]});
+ for(const mutate of [b=>b.windows.pop(),b=>b.windows[0].rows.pop(),b=>b.windows[1].offset++,
+   b=>{b.summary.listid=id;delete b.summary.global_collection_id;},b=>b.windows[1].global_collection_id='wrong',
+   b=>b.windows.push({offset:100,rows:[]}),b=>b.total=-1,b=>b.windows[1].rows[0]={...row,AlbumID:9007199254740992}]) {
+  const b=fresh();mutate(b);const h={catalogRead:async()=>({status:200,data:b}),http:{request:()=>assert.fail('no HTTP fallback')}};
+  await assert.rejects(plugin.playlistDetail(id,1,75,h),{code:'CONFLICT'});
+ }
+ for(const [state,code] of [[null,'PERMISSION_DENIED'],[async()=>({status:403}),'LOGIN_REQUIRED'],[async()=>{throw {code:'CANCELLED'};},'CANCELLED']]){
+   await assert.rejects(plugin.playlistDetail(id,1,75,{catalogRead:state,nativeCatalog:{kugouPlaylist:()=>assert.fail('no retry')}}),{code});
+ }
+});
