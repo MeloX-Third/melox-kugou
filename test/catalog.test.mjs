@@ -45,3 +45,18 @@ test('album detail requires an operation-bound session, never generic HTTP', asy
   await assert.rejects(plugin.albumDetail('7',1,2,ctx),{code:'CONFLICT'});
   await assert.rejects(plugin.albumDetail('8',1,2,ctx),{code:'NOT_FOUND'});
 });
+
+test('wide catalog results slice wire slots before filtering and deduplication',async()=>{
+  const source=Array.from({length:130},(_,i)=>({album_id:i+1,album_name:'Album'+i}));
+  source[63]={};source[64]=source[62];const windows=[];
+  const h=host((url,req)=>{assert.equal(req.credential,undefined);const p=Number(url.searchParams.get('page'));
+    assert.equal(url.searchParams.get('pagesize'),'50');windows.push(p);
+    return {lists:source.slice(50*(p-1),50*p),total:130};});
+  const page=await plugin.searchAlbums('x',2,61,h);
+  assert.deepEqual(windows,[2,3]);assert.equal(page.items[0].id,'62');
+  assert.equal(page.items.at(-1).id,'122');assert.equal(page.items.length,59);assert.equal(page.hasMore,true);
+  const tail=await plugin.searchAlbums('x',3,61,h);assert.equal(tail.items.length,8);assert.equal(tail.hasMore,false);
+  const bad=host(()=>({total:130,lists:source.slice(0,5)}));
+  await assert.rejects(plugin.searchAlbums('x',2,61,bad),{code:'CONFLICT'});
+  await assert.rejects(plugin.searchAlbums('x',1,101,h),{code:'INVALID_ARGUMENT'});
+});

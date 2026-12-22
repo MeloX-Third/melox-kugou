@@ -284,13 +284,31 @@
       audio_id: row.audio_id ?? row.audioid});
   }
   async function findCatalog(kind, query, page, pageSize, host) {
-    if (!query.trim()) return catalogPage({}, [], page, pageSize);
-    const pagesize = Math.min(50, pageSize);
-    const data = await catalog(host, '/v1/search/' + kind, {albumhide: 0, iscorrection: 1, keyword: query.trim(),
-      nocollect: 0, page, pagesize, platform: 'AndroidFilter'}, undefined, 'complexsearch.kugou.com');
-    const rows = [data.lists,data.list,data.info,data.items,data.data,data].find(Array.isArray);
-    const hits = rows ? rows.map(r => r && summary(r, kind, true)).filter(Boolean) : collect(data, r => summary(r, kind));
-    return catalogPage(data, distinct(hits), page, pageSize, pagesize, rows?.length ?? hits.length);
+    if (!Number.isSafeInteger(page) || page < 1 || !Number.isInteger(pageSize) ||
+        pageSize < 1 || pageSize > 100 || page > Math.floor(2147483647/pageSize)) throw {code:'INVALID_ARGUMENT'};
+    if (!query.trim()) return {items:[], page,pageSize,total:0,hasMore:false};
+    const width = Math.min(50,pageSize), start=(page-1)*pageSize, end=start+pageSize;
+    const selected=[]; let total, more=false;
+    for(let offset=start-start%width;offset<end;offset+=width) {
+      const data = await catalog(host, '/v1/search/' + kind, {albumhide:0,iscorrection:1,keyword:query.trim(),
+        nocollect:0,page:1+offset/width,pagesize:width,platform:'AndroidFilter'},undefined,'complexsearch.kugou.com');
+      const rawCount = data.total ?? data.total_count ?? data.totalnum ?? data.total_num ?? data.count;
+      if (rawCount != null) {
+        const count=typeof rawCount==='number' || (typeof rawCount==='string' && /^\d+$/.test(rawCount)) ? Number(rawCount) : NaN;
+        if (!Number.isSafeInteger(count) || count<0 || (total!==undefined && count!==total)) throw {code:'CONFLICT'};
+        total=count;
+      }
+      const rows=[data.lists,data.list,data.info,data.items,data.data,data].find(Array.isArray)
+        ?? (total!==undefined && total<=offset ? [] : null);
+      if (!rows || rows.length>width ||
+          (total!==undefined && rows.length!==Math.max(0,Math.min(width,total-offset)))) throw {code:'CONFLICT'};
+      // Slice upstream positions before omitting malformed rows or collapsing duplicate resources.
+      const chunk=rows.slice(Math.max(0,start-offset),end-offset);
+      selected.push(...chunk.map(r=>r && summary(r,kind,true)).filter(Boolean));
+      more=total!==undefined ? end<total : offset+rows.length>end || rows.length===width;
+      if (rows.length<width || (total!==undefined && offset+width>=total)) break;
+    }
+    return {items:distinct(selected),page,pageSize,...(total!==undefined?{total}:{}),hasMore:more};
   }
   async function details(kind, id, page, pageSize, host) {
     if (!/^[\w-]{1,128}$/.test(id)) throw {code: 'NOT_FOUND'};
