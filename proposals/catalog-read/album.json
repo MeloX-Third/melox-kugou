@@ -1,0 +1,58 @@
+{
+  "status": "DRAFT_NOT_A_RUNTIME_MANIFEST",
+  "entry": "albumDetail",
+  "identity": "linked native current session pinned across entire invocation",
+  "restrictions": [
+    "no redirects",
+    "no generic HTTP credential grant",
+    "reject stale account generation",
+    "validate args against invoking entry"
+  ],
+  "operations": {
+    "album.info": {
+      "method": "POST",
+      "origin": "https://openapi.kugou.com",
+      "path": "/kmr/v2/albums",
+      "kg-tid": "255",
+      "args": [
+        "id"
+      ],
+      "body": {
+        "data": [
+          {
+            "album_id": "$id"
+          }
+        ],
+        "is_buy": 0,
+        "fields": "album_id,album_name,publish_date,sizable_cover,intro,language,is_publish,heat,type,quality,authors,exclusive,author_name,trans_param"
+      }
+    },
+    "album.tracks": {
+      "method": "POST",
+      "origin": "https://openapi.kugou.com",
+      "path": "/v1/album_audio/lite",
+      "kg-tid": "255",
+      "args": [
+        "id",
+        "page",
+        "pageSize"
+      ],
+      "body": {
+        "album_id": "$id",
+        "is_buy": "",
+        "page": "$page",
+        "pagesize": "$pageSize"
+      }
+    }
+  },
+  "response": "{status, data}: data is an operation-specific allowlisted JSON projection only, never response text, headers, cookies, credentials or generic JSON. Transport maps upstream errors to typed failures before projection.",
+  "projection": {
+    "album.info": [
+      "[].{album_id,album_name,author_name,sizable_cover,songcount}"
+    ],
+    "album.tracks": [
+      "total",
+      "items[].{audio_hash,audio_name,author_name,album_name,duration,album_audio_id}"
+    ]
+  }
+}

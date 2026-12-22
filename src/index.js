@@ -294,10 +294,37 @@
   }
   async function details(kind, id, page, pageSize, host) {
     if (!/^[\w-]{1,128}$/.test(id)) throw {code: 'NOT_FOUND'};
+    if (kind === 'album') {
+      if (!Number.isSafeInteger(page) || page < 1 || !Number.isInteger(pageSize) ||
+          pageSize < 1 || pageSize > 100 || page > Math.floor(2147483647 / pageSize)) throw {code:'INVALID_ARGUMENT'};
+      // Deliberately no HTTP fallback: both POSTs belong to the operation's bound session.
+      if (typeof host.catalogRead !== 'function') throw {code:'PERMISSION_DENIED'};
+      const read = async (op,args) => {
+        const response = await host.catalogRead(op,args);
+        if (response?.status === 401 || response?.status === 403) throw {code:'LOGIN_REQUIRED'};
+        if (response?.status === 429) throw {code:'RATE_LIMITED'};
+        if (response?.status !== 200) throw {code:'NETWORK_REQUEST_FAILED'};
+        const result=response.data;
+        if (!result || typeof result !== 'object') throw {code:'CONFLICT'};
+        return result;
+      };
+      const matches = collect(await read('album.info',{id}), r => summary(r, 'album', true)).filter(it => it.id === id);
+      if (!matches.length) throw {code:'NOT_FOUND'};
+      if (matches.length !== 1) throw {code:'CONFLICT'};
+      const data = await read('album.tracks',{id,page,pageSize});
+      const rows = [data?.info,data?.list,data?.items,data?.songs,data?.audio_list,data].find(Array.isArray);
+      if (!rows || rows.length > pageSize) throw {code:'CONFLICT'};
+      const count = data.total ?? data.total_count ?? data.totalnum ?? data.total_num ?? data.count;
+      const total = typeof count === 'number' || (typeof count === 'string' && /^\d+$/.test(count)) ? Number(count) : undefined;
+      if (count != null && (!Number.isSafeInteger(total) || total < 0 ||
+          rows.length !== Math.max(0,Math.min(pageSize,total-(page-1)*pageSize)))) throw {code:'CONFLICT'};
+      const items = rows.map(r => r && typeof r === 'object' ? catalogTrack(r) : null);
+      if (items.some(r => !r)) throw {code:'CONFLICT'};
+      return {summary:matches[0],tracks:{items,page,pageSize,...(total !== undefined ? {total} : {}),
+        hasMore:total !== undefined ? page*pageSize < total : rows.length === pageSize}};
+    }
     const api = 'openapi.kugou.com';
-    const info = kind === 'album' ? await catalog(host, '/kmr/v2/albums', {}, {data: [{album_id:id}], is_buy:0,
-      fields:'album_id,album_name,publish_date,sizable_cover,intro,language,is_publish,heat,type,quality,authors,exclusive,author_name,trans_param'}, api, 255)
-      : kind === 'author' ? await catalog(host, '/kmr/v3/author', {}, {author_id:id}, api, 36)
+    const info = kind === 'author' ? await catalog(host, '/kmr/v3/author', {}, {author_id:id}, api, 36)
       : await catalog(host, '/v3/get_list_info', {}, {data:[{global_collection_id:id}], userid:0, token:''}, 'pubsongs.kugou.com');
     const match = collect(info, r => summary(r, kind, true)).find(it => it.id === id);
     if (!match) throw {code: 'NOT_FOUND'};
@@ -317,8 +344,7 @@
       }
       return {summary:match, tracks:{items,page,pageSize,...(total == null ? {} : {total}),hasMore:more}};
     }
-    const data = kind === 'album' ? await catalog(host, '/v1/album_audio/lite', {}, {album_id:id,is_buy:'',page,pagesize:pageSize}, api, 255)
-      : await catalog(host, '/kmr/v1/audio_group/author', {}, defaults => ({...defaults,author_id:id,pagesize:pageSize,page,sort:1,area_code:'all'}), api, 220);
+    const data = await catalog(host, '/kmr/v1/audio_group/author', {}, defaults => ({...defaults,author_id:id,pagesize:pageSize,page,sort:1,area_code:'all'}), api, 220);
     return {summary:match, tracks:trackPage(data,page,pageSize)};
   }
   async function privatePlaylistDetail(id, page, pageSize, host) {
