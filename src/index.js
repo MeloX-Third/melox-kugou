@@ -597,11 +597,10 @@
       const keyword = query.trim();
       if (!keyword) return empty;
       // Keep upstream and host page boundaries aligned when the host asks for more.
-      const payload = await request(host, 'https://songsearch.kugou.com/song_search_v2', {
-        keyword, page, pagesize: pageSize, userid: 0, clientver: '', platform: 'WebFilter',
-        filter: 2, iscorrection: 1, privilege_filter: 0, area_code: 1,
-      });
-      const data = payload.data ?? payload;
+      const data = await catalog(host, '/v2/search/song', {
+        keyword, page, pagesize: pageSize, platform: 'AndroidFilter', iscorrection: 1,
+        privilegefilter: 0, area_code: 1, dopicfull: 1,
+      }, undefined, 'complexsearch.kugou.com');
       const results = rows(data.lists ?? data.list ?? data.info);
       const unique = new Map();
       for (const row of results) {

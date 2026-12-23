@@ -10,9 +10,12 @@ const hash = 'ac0123456789abcdef0123456789abcd';
 const reply = payload => ({ status: 200, body: JSON.stringify(payload) });
 
 test('search preserves file identity and upstream pagination', async () => {
-  const result = await plugin.search('歌手', 2, 2, { http: { request({ url }) {
+  const result = await plugin.search('歌手', 2, 2, { storage: {get: async () => 'a'.repeat(32)}, http: { request({ url, headers, credential }) {
     const parsed = new URL(url);
-    assert.equal(parsed.hostname, 'songsearch.kugou.com');
+    assert.equal(parsed.hostname, 'gateway.kugou.com');
+    assert.equal(parsed.pathname, '/v2/search/song');
+    assert.equal(headers['x-router'], 'complexsearch.kugou.com');
+    assert.equal(credential, undefined);
     assert.equal(parsed.searchParams.get('page'), '2');
     assert.equal(parsed.searchParams.get('pagesize'), '2');
     const track = { FileHash: hash, SongName: '歌曲', SingerName: '歌手', Duration: 198,
